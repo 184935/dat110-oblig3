@@ -16,6 +16,8 @@ import no.hvl.dat110.rpc.interfaces.NodeInterface;
 import no.hvl.dat110.util.LamportClock;
 import no.hvl.dat110.util.Util;
 
+import static no.hvl.dat110.util.Util.getProcessStub;
+
 /**
  * @author tdoy
  *
@@ -53,22 +55,28 @@ public class MutualExclusion {
 		
 		logger.info(node.nodename + " wants to access CS");
 		// clear the queueack before requesting for votes
-		
+		queueack.clear();
 		// clear the mutexqueue
-		
+		mutexqueue.clear();
 		// increment clock
-		
+		clock.increment();
 		// adjust the clock on the message, by calling the setClock on the message
-				
+		message.setClock(clock.getClock());
 		// wants to access resource - set the appropriate lock variable
-	
+	    WANTS_TO_ENTER_CS = true;
+
 		
 		// start MutualExclusion algorithm
-		
+		List<Message> noDup = removeDuplicatePeersBeforeVoting();
 			// first, call removeDuplicatePeersBeforeVoting. A peer can hold/contain 2 replicas of a file. This peer will appear twice
-
+        multicastMessage(message, noDup);
 			// multicast the message to activenodes (hint: use multicastMessage)
-		
+        boolean permission = areAllMessagesReturned(noDup.size());
+		if (permission) {
+            acquireLock();
+            node.broadcastUpdatetoPeers(updates);
+            mutexqueue.clear();
+        }
 			// check that all replicas have replied (permission) - areAllMessagesReturned(int numvoters)?
 		
 			// if yes, acquireLock
@@ -79,7 +87,7 @@ public class MutualExclusion {
 		
 		// return permission
 		
-		return false;
+		return permission;
 	}
 	
 	// multicast message to other processes including self
@@ -88,7 +96,11 @@ public class MutualExclusion {
 		logger.info("Number of peers to vote = "+activenodes.size());
 		
 		// iterate over the activenodes
-		
+		Message[] active = new Message[activenodes.size()];
+        active = activenodes.toArray(active);
+        for (Message m : active) {
+            getProcessStub(m.getNodeName(), m.getPort()).onMutexRequestReceived(message);
+        }
 		// obtain a stub for each node from the registry
 		
 		// call onMutexRequestReceived()
@@ -98,13 +110,21 @@ public class MutualExclusion {
 	public void onMutexRequestReceived(Message message) throws RemoteException {
 		
 		// increment the local clock
-		
+		clock.increment();
 		// if message is from self, acknowledge, and call onMutexAcknowledgementReceived()
-			
+		if (node.getMessage().getNodeID().compareTo(message.getNodeID()) == 0) {
+            node.onMutexAcknowledgementReceived(message);
+        }
 		int caseid = -1;
 		
 		/* write if statement to transition to the correct caseid in the doDecisionAlgorithm */
-		
+		if (!WANTS_TO_ENTER_CS && !CS_BUSY) {
+            caseid = 0;
+        } else if (WANTS_TO_ENTER_CS) {
+            caseid = 2;
+        }  else if (CS_BUSY){
+            caseid = 1;
+        }
 			// caseid=0: Receiver is not accessing shared resource and does not want to (send OK to sender)
 		
 			// caseid=1: Receiver already has access to the resource (dont reply but queue the request)
@@ -124,9 +144,11 @@ public class MutualExclusion {
 		
 			/** case 1: Receiver is not accessing shared resource and does not want to (send OK to sender) */
 			case 0: {
-				
+				NodeInterface stub = getProcessStub(procName, port);
+                message.setAcknowledged(true);
 				// get a stub for the sender from the registry
-				
+                assert stub != null;
+                stub.onMutexRequestReceived(message);
 				// acknowledge message
 				
 				// send acknowledgement back by calling onMutexAcknowledgementReceived()
@@ -136,7 +158,7 @@ public class MutualExclusion {
 		
 			/** case 2: Receiver already has access to the resource (dont reply but queue the request) */
 			case 1: {
-				
+				queue.add(message);
 				// queue this message
 				break;
 			}
@@ -146,7 +168,23 @@ public class MutualExclusion {
 			 *  the message with lower timestamp wins) - send OK if received is lower. Queue message if received is higher
 			 */
 			case 2: {
-				
+				if (node.getMessage().getClock() > message.getClock()) {
+                    NodeInterface stub = getProcessStub(procName, port);
+                    message.setAcknowledged(true);
+                    stub.onMutexAcknowledgementReceived(message);
+                }
+                else if (node.getMessage().getClock() < message.getClock()) {
+                    queue.add(message);
+
+                } else {
+                    if (node.getMessage().getNodeID().compareTo(message.getNodeID()) < 0) {
+                        queue.add(message);
+                    } else {
+                        NodeInterface stub = getProcessStub(procName, port);
+                        message.setAcknowledged(true);
+                        stub.onMutexAcknowledgementReceived(message);
+                    }
+                }
 				// check the clock of the sending process (note that the correct clock is in the received message)
 				
 				// own clock of the receiver (note that the correct clock is in the node's message)
@@ -170,6 +208,7 @@ public class MutualExclusion {
 	public void onMutexAcknowledgementReceived(Message message) throws RemoteException {
 		
 		// add message to queueack
+        queueack.add(message);
 		
 	}
 	
@@ -178,7 +217,14 @@ public class MutualExclusion {
 		logger.info("Releasing locks from = "+activenodes.size());
 		
 		// iterate over the activenodes
-		
+		Message[] active = new Message[activenodes.size()];
+        active = activenodes.toArray(active);
+        for (Message m : active){
+            NodeInterface stub = getProcessStub(m.getNodeName(), m.getPort());
+            try {
+                stub.releaseLocks();
+            } catch (RemoteException e) {}
+        }
 		// obtain a stub for each node from the registry
 		
 		// call releaseLocks()	
@@ -188,12 +234,15 @@ public class MutualExclusion {
 		logger.info(node.getNodeName()+": size of queueack = "+queueack.size());
 		
 		// check if the size of the queueack is the same as the numvoters
-		
+		boolean returned = (numvoters == queueack.size());
+        if (returned) {
+            queueack.clear();
+        }
 		// clear the queueack
 		
 		// return true if yes and false if no
 		
-		return false;
+		return returned;
 	}
 	
 	private List<Message> removeDuplicatePeersBeforeVoting() {

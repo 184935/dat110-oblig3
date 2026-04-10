@@ -23,6 +23,11 @@ import org.apache.logging.log4j.Logger;
 
 import no.hvl.dat110.middleware.Message;
 import no.hvl.dat110.rpc.interfaces.NodeInterface;
+import org.w3c.dom.traversal.NodeIterator;
+
+import static no.hvl.dat110.util.Hash.hashOf;
+import static no.hvl.dat110.util.Util.checkInterval;
+import static no.hvl.dat110.util.Util.getProcessStub;
 
 public class FileManager {
 	
@@ -59,7 +64,11 @@ public class FileManager {
 	public void createReplicaFiles() {
 	 	
 		// set a loop where size = numReplicas
-		
+        String name;
+		for (int i = 0; i < numReplicas; i++) {
+            name = filename + i;
+            replicafiles[i] = hashOf(name);
+        }
 		// replicate by adding the index to filename
 		
 		// hash the replica
@@ -83,11 +92,17 @@ public class FileManager {
     	// Task1: Given a filename, make replicas and distribute them to all active peers such that: pred < replica <= peer
     	
     	// Task2: assign a replica as the primary for this file. Hint, see the slide (project 3) on Canvas
-    	
+    	createReplicaFiles();
     	// create replicas of the filename
     	
 		// iterate over the replicas
-    	
+    	for (int i = 0; i < replicafiles.length; i++) {
+            NodeInterface node = chordnode.findSuccessor(replicafiles[i]);
+            node.addKey(replicafiles[i]);
+            node.saveFileContent(filename, replicafiles[i], bytesOfFile, counter == index);
+            counter++;
+
+        }
     	// for each replica, find its successor (peer/node) by performing findSuccessor(replica)
     	
     	// call the addKey on the successor and add the replica
@@ -112,9 +127,12 @@ public class FileManager {
 		activeNodesforFile = new HashSet<Message>(); 
 
 		// Task: Given a filename, find all the peers that hold a copy of this file
-		
+		createReplicaFiles();
 		// generate the N replicas from the filename by calling createReplicaFiles()
-		
+		for (int i = 0; i < replicafiles.length; i++) {
+            NodeInterface succ = chordnode.findSuccessor(replicafiles[i]);
+            activeNodesforFile.add(succ.getFilesMetadata(replicafiles[i]));
+        }
 		// iterate over the replicas of the file
 		
 		// for each replica, do findSuccessor(replica) that returns successor s.
@@ -133,9 +151,16 @@ public class FileManager {
 	public NodeInterface findPrimaryOfItem() {
 
 		// Task: Given all the active peers of a file (activeNodesforFile()), find which is holding the primary copy
-		
+		//Set<Message> active = requestActiveNodesForFile()
+        Message[] peer = new Message[activeNodesforFile.size()];
+        peer = activeNodesforFile.toArray(peer);
 		// iterate over the activeNodesforFile
-		
+		for (int i = 0; i < peer.length; i++) {
+            if (peer[i].isPrimaryServer()) {
+
+                return getProcessStub(peer[i].getNodeName(), peer[i].getPort());
+            }
+        }
 		// for each active peer (saved as Message)
 		
 		// use the primaryServer boolean variable contained in the Message class to check if it is the primary or not
@@ -163,7 +188,7 @@ public class FileManager {
 		
 		//set the values
 		filename = f.getName().replace(".txt", "");		
-		hash = Hash.hashOf(filename);
+		hash = hashOf(filename);
 		this.bytesOfFile = bytesOfFile;
 		double size = (double) bytesOfFile.length/1000;
 		NumberFormat nf = new DecimalFormat();

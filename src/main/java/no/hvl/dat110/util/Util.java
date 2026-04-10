@@ -44,6 +44,14 @@ public class Util {
 		// if id = 9, then (6 < 9 <= 2) = true
 		
 		// Task: given an identifier, id: check whether pred < id <= node
+        if (upper.compareTo(lower) < 0) {
+            if (id.compareTo(lower) >= 0 || id.compareTo(upper) <= 0) {
+                return true;
+            }
+        }
+        if (id.compareTo(lower) >= 0 && id.compareTo(upper) <= 0) {
+            return true;
+        }
 		
 		return false;
 
